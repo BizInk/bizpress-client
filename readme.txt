@@ -2,8 +2,8 @@
 Contributors: Bizink,Jayden Major
 Tags: Bizink, BizPress, business content, marketing
 Requires at least: 6.0
-Tested up to: 7.1.4
-Stable tag: 2.0.2
+Tested up to: 7.1.5
+Stable tag: 2.0.3
 Requires PHP: 8.2
 
 Display business content on your website that is automatically updated by the Bizink team.
@@ -21,6 +21,9 @@ Display business content on your website that is automatically updated by the Bi
 - BizPress Luca
 
 == Changelog ==
+
+= 2.0.3 =
+* Cache Content
 
 = 2.0.2 =
 * Support Form

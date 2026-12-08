@@ -148,6 +148,51 @@ function ncrypt() {
 }
 endif;
 
+if( ! function_exists( 'bizpress_remote_request_cached' ) ) :
+/**
+ * Perform a remote request, caching successful responses in the object cache.
+ *
+ * Returns a slimmed-down response array compatible with wp_remote_retrieve_body()
+ * and wp_remote_retrieve_response_code(), or a WP_Error on failure.
+ * Only 2xx responses are cached. Default lifetime is 2 days.
+ *
+ * @param string $url  Request URL (used as the cache key).
+ * @param array  $args Arguments for wp_remote_request().
+ * @return array|WP_Error
+ */
+function bizpress_remote_request_cached( $url, $args = array() ) {
+	$method    = isset( $args['method'] ) ? strtoupper( $args['method'] ) : 'GET';
+	$cache_key = 'request_' . md5( $method . '|' . $url );
+	$group     = 'bizpress';
+
+	$cached = wp_cache_get( $cache_key, $group );
+	if ( false !== $cached && is_array( $cached ) ) {
+		return $cached;
+	}
+
+	$response = wp_remote_request( $url, $args );
+	if ( is_wp_error( $response ) ) {
+		return $response;
+	}
+
+	$code   = (int) wp_remote_retrieve_response_code( $response );
+	$result = array(
+		'response' => array(
+			'code'    => $code,
+			'message' => wp_remote_retrieve_response_message( $response ),
+		),
+		'body'     => wp_remote_retrieve_body( $response ),
+	);
+
+	if ( $code >= 200 && $code < 300 ) {
+		$expiry = (int) apply_filters( 'bizpress_request_cache_expiry', DAY_IN_SECONDS * 2, $url );
+		wp_cache_set( $cache_key, $result, $group, $expiry );
+	}
+
+	return $result;
+}
+endif;
+
 function bizpress_getoptions(){
 	$options = get_option( 'bizink-client_basic' );
 	if(empty($options)){
@@ -170,11 +215,6 @@ function bizpress_getoptions(){
 }
 
 function bizpress_landingpage_all(){
-	$data = get_transient("bizpress_landingpages");
-	if(!empty($data) && gettype($data) == 'string'){
-		return json_decode($data);
-	}
-
 	$args = bizink_url_authontication();
 	$base_url = bizink_get_master_site_url();
 	$options = bizpress_getoptions();
@@ -189,13 +229,12 @@ function bizpress_landingpage_all(){
 			'luca'		    => false
 		), wp_slash( $base_url.'wp-json/wp/v2/landing' ) );
 	}
-    $response = wp_remote_get( $url, $args );
+    $response = bizpress_remote_request_cached( $url, $args );
     if ( is_wp_error( $response ) ) {
         return $response;
     } 
     else {
 		$body = wp_remote_retrieve_body( $response );
-		set_transient( "bizpress_landingpages", $body, (DAY_IN_SECONDS * 2) );
         return json_decode($body);
     }
 }
@@ -283,7 +322,7 @@ function bizink_get_content_base($post_type, $api_endpoint, $slug = '', $paged =
 
     $url = add_query_arg( $args, wp_slash( $base_url ) );
 	$requestArgs = bizink_url_authontication();
-    $request    = wp_remote_request( $url, $requestArgs );
+    $request    = bizpress_remote_request_cached( $url, $requestArgs );
 	
 	if ( !is_wp_error( $request ) && ($request['response']['code'] == 200 || $request['response']['code'] == 201) ) {
 		$body = wp_remote_retrieve_body( $request );
@@ -434,7 +473,7 @@ function bizink_get_single_content( $api_endpoint, $slug = '' ) {
 
     $url = add_query_arg( $args, wp_slash( $base_url ) );
 
-    $request = wp_remote_request( $url, bizink_url_authontication() );
+    $request = bizpress_remote_request_cached( $url, bizink_url_authontication() );
 
 	if ( !is_wp_error( $request ) && ($request['response']['code'] == 200 || $request['response']['code'] == 201) ) {
 		$body = wp_remote_retrieve_body( $request );
@@ -555,23 +594,31 @@ function bizink_bizpress_display_pagnation($numPages = 2,$page = 1){
 if(!function_exists('bizpress_get_regons')){
 	function bizpress_get_regons(){
 		global $bizink_bace,$bizinkcontent_client;
-		if(get_transient('bizpress_blog_regions')){
-			return get_transient('bizpress_blog_regions');
+
+		// Other BizPress plugins (e.g. calculators) read this transient directly.
+		$regions = get_transient('bizpress_blog_regions');
+		if(!empty($regions)){
+			return $regions;
 		}
-		$regionUrl = add_query_arg(array( '_fields' => 'id,name,slug','count' ),wp_slash($bizink_bace.'region'));
-		$response = wp_remote_get($regionUrl,$bizinkcontent_client);
-		$status = wp_remote_retrieve_response_code($response);
-		if($status < 400){
-			$body = json_decode(wp_remote_retrieve_body( $response ));
-			set_transient('bizpress_blog_regions', $body, DAY_IN_SECONDS * 5);
+
+		// Prefer the bizpress-blogs globals when present, otherwise fall back to this plugin's settings.
+		$base = !empty($bizink_bace) ? $bizink_bace : bizink_get_master_site_url().'wp-json/wp/v2/';
+		$requestArgs = !empty($bizinkcontent_client) && is_array($bizinkcontent_client) ? $bizinkcontent_client : bizink_url_authontication();
+
+		$regionUrl = add_query_arg(array( '_fields' => 'id,name,slug', 'per_page' => 100 ), trailingslashit($base).'region');
+		$response = bizpress_remote_request_cached($regionUrl,$requestArgs);
+		$status = (int) wp_remote_retrieve_response_code($response);
+		$body = $status >= 200 && $status < 300 ? json_decode(wp_remote_retrieve_body( $response )) : null;
+
+		if(is_array($body)){
+			set_transient('bizpress_blog_regions', $body, DAY_IN_SECONDS * 2);
 			return $body;
 		}
-		else{
-			return array(
-				'status' => 'error',
-				'type' => 'fetch_error_regions',
-				'message' => 'There was an error fetching the regions.'
-			);
-		}
+
+		return array(
+			'status' => 'error',
+			'type' => 'fetch_error_regions',
+			'message' => 'There was an error fetching the regions.'
+		);
 	}
 }

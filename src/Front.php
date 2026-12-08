@@ -450,7 +450,7 @@ class Front extends Base {
 					$data = get_transient("bizpress".$type."_".md5($d));
 					if(empty($data)){
 						$data = bizink_get_content( $content_type, $type, $d );
-						set_transient("bizpress".$type.".md5($d), $data, (DAY_IN_SECONDS * 2) );
+						set_transient("bizpress".$type."_".md5($d), $data, (DAY_IN_SECONDS * 2) );
 					}
 					*/
 
